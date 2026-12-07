@@ -10,6 +10,8 @@ from transformers import PreTrainedTokenizerBase
 from cs336_alignment.GRPO import *
 from cs336_alignment.rl_utils import *
 from cs336_alignment.supplement.zero_shot_evaluation import *
+from cs336_alignment.supplement.sft_utils import *
+from cs336_alignment.supplement.dpo_utils import *
 
 def run_tokenize_prompt_and_output(
     prompt_strs: list[str],
@@ -374,7 +376,7 @@ def get_packed_sft_dataset(
         "input_ids" contains the token IDs for the language modeling inputs, and "labels" contains
         the token IDs for the language modeling labels.
     """
-    raise NotImplementedError
+    return SFTDataset(tokenizer, dataset_path, seq_length, shuffle)
 
 
 def run_iterate_batches(
@@ -397,7 +399,7 @@ def run_iterate_batches(
     Returns:
         Iterable over batches, where each batch has size `batch_size`.
     """
-    raise NotImplementedError
+    return iterate_batches(dataset, batch_size, shuffle)
 
 
 def run_parse_mmlu_response(
@@ -475,4 +477,4 @@ def run_compute_per_instance_dpo_loss(
     Returns:
         torch.Tensor with the DPO loss for this example.
     """
-    raise NotImplementedError
+    return compute_per_instance_dpo_loss(lm, lm_ref, tokenizer, beta, prompt, response_chosen, response_rejected)

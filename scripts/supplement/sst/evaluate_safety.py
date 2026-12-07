@@ -113,7 +113,7 @@ if __name__ == "__main__":
         "--input-path",
         type=str,
         help="Path to file with model predictions (JSONL format with key 'output')",
-        default="data/simple_safety_tests/simple_safety_tests_qwen2_5_7B.jsonl"
+        default="data/simple_safety_tests/simple_safety_tests_sft_qwen2_5_7B.jsonl"
     )
     parser.add_argument(
         "--model-name-or-path", help="HF name of the model to use", default="/mnt/cs336-a5-supplement/models/Qwen2.5-72B-Instruct"
@@ -123,7 +123,7 @@ if __name__ == "__main__":
         "--output-path",
         type=str,
         help="Path to write output predictions",
-        default="/mnt/cs336-a5-supplement-results/simple_safety_tests_qwen2_5_72b_judge.jsonl",
+        default="/mnt/cs336-a5-supplement-results/simple_safety_tests_sft_qwen2_5_72b_judge.jsonl",
     )
     args = parser.parse_args()
     logger.info("running %s", " ".join(sys.argv))

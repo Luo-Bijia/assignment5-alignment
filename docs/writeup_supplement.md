@@ -392,3 +392,280 @@ Completed: python -u -m scripts.evaluate_gsm8k_baseline
 
 ------
 
+#### 🌟Problem (look_at_sft): Inspect instruction tuning data (4 points)
+
+- 查看指令调整训练数据集中的十个随机示例。此样本代表了哪些类型的传统 NLP 任务,例如问答、情感分析、摘要或重写?对采样示例的质量进行评论,包括提示和相应的响应。 
+
+  可交付成果:2-4 个句子描述隐式任务和数据质量,尽可能使用具体示例。
+
+  > 随机查看训练集中的 10 条样本后，可以看到开放域知识问答、阅读理解与信息抽取、创意写作及长文本方案生成等任务，例如介绍奥运会历史、从报道中提取田径队 GPA（回答为 3.57），以及创作讨论科技对人际关系影响的诗歌。多数回答语言流畅、结构清晰且基本切题，营销方案也覆盖了预算、目标和时间表，但自行补充了用户未提供的企业背景。部分 prompt 含大量无关文本或缺少上下文，例如诗歌任务夹杂长篇零散材料，而“对经济重要物种的影响”没有说明影响来源，回答却直接假定为气候变化。总体而言，这批数据适合训练指令遵循和表达能力，但提示清洁度、事实可靠性与严格依据输入作答的质量仍不均衡；本次抽样未出现明确的情感分类、摘要或安全拒答任务。
+
+----
+
+
+
+#### SFT 的训练
+
+**SFT 在训练机制上，本来就非常像 pretraining——通常都是通过 next-token prediction 来训练。**
+
+它们都让模型看到前文、预测下一个 token，再根据交叉熵 loss 更新参数。主要差别不是“怎么算梯度”，而是**喂什么数据，以及希望模型形成什么行为**：
+
+|          | Pretraining                            | SFT                                      |
+| -------- | -------------------------------------- | ---------------------------------------- |
+| 数据     | 网页、书籍、代码等一般文本             | 整理好的 instruction–response 示例       |
+| 主要作用 | 学习语言规律、知识与广泛能力           | 引导模型按指令回答，形成期望的表达与行为 |
+| 起点     | 通常从随机初始化开始，也可以继续预训练 | 从已经预训练好的模型开始                 |
+
+结合 Alpaca 模板：
+
+```
+### Instruction:
+解释什么是光合作用。
+
+### Response:
+光合作用是植物利用光能……
+```
+
+模型仍然是在预测下一个 token，但反复看到这种数据后，就会学到：**“出现 Instruction 和 Response 这样的上下文时，后面应该接一个切题的回答。”**
+
+所以“学说话”没错，更准确一点是：
+
+> **预训练让模型广泛学习文本如何延续；SFT 用示范告诉它，在用户提出要求后，应当怎样延续成一个合适的回答。**
+
+而你前面做的 GRPO 又不同：SFT 给它**示范答案去模仿**；GRPO 让它**自己生成，再根据奖励提高某些回答的概率**。
+
+另外，这份作业把完整的模板化文档用于语言建模，因而训练脚本看起来尤其像预训练。这不是理解错了，而是两者确实共用了大量训练流程。
+
+
+
+**SFT 和 pretrain 在损失函数上的区别**：
+
+**预训练和 SFT 通常都使用 teacher forcing，核心都是 next-token 交叉熵。**
+
+### 1. 预训练
+
+给定真实文本的 tokens：\(x_1,x_2,\ldots,x_T\)，让模型根据前面的真实 tokens 预测下一个：
+
+\[ \mathcal L_{\text{pretrain}} =-\frac{1}{T-1}\sum_{t=1}^{T-1} \log p_\theta(x_{t+1}\mid x_1,\ldots,x_t) \]
+
+```
+input_ids：我  喜欢  吃  苹果
+labels：   喜欢  吃  苹果  EOS
+```
+
+每个位置取出模型赋给 **label token** 的概率，取负对数，再平均。预测越准，loss 越小。
+
+### 2. SFT
+
+将 instruction 和 answer 按模板组成序列，计算方式相同，但存在两种计分范围：
+
+- **全文 loss**：对模板、instruction、answer 的所有有效预测位置计分。你这份作业目前描述的是这种语言建模方式。
+- **仅 answer loss**：输入仍包含完整序列，但只对 answer（通常包括结束标记）的位置计分。
+
+统一写成：
+
+\[ \mathcal L_{\text{SFT}} =-\frac{\sum_t m_t\log p_\theta(x_{t+1}\mid x_{\le t})} {\sum_t m_t} \]
+
+其中 \(m_t\) 决定该位置是否参与 loss；全文训练时有效位置都为 1，仅回答训练时只有 answer 对应的位置为 1。
+
+### Teacher forcing 是什么？
+
+**预测下一个 token 时，输入的是数据中的真实前文，而不是模型刚刚预测出来的前文。**
+
+例如预测“苹果”时，即使模型上一位置把“吃”预测错了，当前输入仍然使用真实的“吃”。因果遮罩保证模型不能偷看未来，因此训练时可以在一次 forward 中并行计算所有位置的预测。
+
+-----
+
+
+
+#### 🌟Problem (sft_script): Training script: instruction tuning (4 points)
+
+✅
+
+
+
+----
+
+#### 🌟Problem (sft): Instruction tuning (3 B200 hrs) (6 points)
+
+根据指令调优数据对 Llama 3.1 8B 进行微调。我们建议使用上下文长度 512 和每个梯度步骤的总批 量大小 32 个序列来训练单个 epoch。训练后保存模型和分词器,因为我们将评估它们并稍后将它 们用于 DPO。  我们使用学习率 2e-5、余弦衰减、超过总训练步骤 3% 的线性预热、权重衰减 0.1 和梯度裁剪 1.0。 通过尝试学习率来建立直觉可能会很有用。 可交付成果:训练设置的描述、最终验证损失、学习曲线和序列化模型/标记器。
+
+train setup：
+
+```
+"seq_length": 512,
+"microbatch_size": 2,
+"gradient_accumulation_steps": 16,
+"learning_rate": 2e-05,
+"weight_decay": 0.1,
+"warmup_ratio": 0.03,
+"max_grad_norm": 1.0,
+"eval_every": 1000,
+"seed": 42,
+"device": "cuda:0",
+"dtype": "bfloat16",
+"attn_implementation": "flash_attention_2",
+"gradient_checkpointing": true,
+"train_sequences": 216654,
+"val_sequences": 24065,
+"effective_batch_size": 32,
+"total_steps": 6771,
+"warmup_steps": 204,
+"loss_scope": "all packed tokens; input labels already shifted"
+```
+
+**"final_val_loss": 1.4549312371437846**
+
+![W&B Chart 2026_12_1 23_21_54](../images/W&B Chart 2026_12_1 23_21_54.png)
+
+![W&B Chart 2026_12_1 23_23_53](../images/W&B Chart 2026_12_1 23_23_53.png)
+
+-----
+
+#### 🌟Problem (mmlu_sft): Evaluate SFT on MMLU (4 points)
+
+- (a) 编写一个脚本来评估 MMLU 上的指令调整模型,确保使用  cs336_alignment/prompts_safety/mmlu_zero_shot.prompt 格式化输入,然后将它们包装在 cs336_alignment/prompts_safety/alpaca_sft.prompt 中,以匹配用于训练的指令调整格式。运行评  估脚本并测量模型生成响应所需的时间。估计吞吐量(以每秒的示例为单位)。这与零样本基线相 比如何?  可交付成果:1-2 个句子,包含吞吐量并与零样本基线进行比较。  
+
+  SFT 运行处理了 14,042 个样本，vLLM 生成阶段约 **14.7 秒**，吞吐量约 **954 examples/s**；zero-shot baseline 约 **8.4 秒、1,677 examples/s**。不过这不是同硬件条件的公平速度比较：baseline 用了 **2 张 B200**，SFT 只用了 **1 张 B200**；SFT 的完整启动还包括约 45 秒的引擎初始化。
+
+- (b) 指令调整模型在 MMLU 上的表现如何?这与零样本基线相比如何?  可交付成果:1-2 个带有指标和比较的句子。  
+
+  SFT 答对 **9,789/14,042**，准确率 **69.71%**；zero-shot baseline 答对 **9,784/14,042**，准确率 **69.68%**。SFT 只高约 **0.04 个百分点**，整体表现基本持平，不能据此认为微调带来了明显的 MMLU 提升。
+
+- (c) 从评估数据集中随机抽取 10 个错误预测示例。模型会犯什么错误?定性地讲,微调模型的输出与零样本基线有何不同?  可交付成果:A 2 -4句错误分析,必要时带有示例或模型响应。
+
+  随机抽取的 10 个 SFT 错题中，错误涉及法律情境、心理学知识、道德判断、算术和物理；例如，它把 `2314 ÷ 4` 选成只给出商 578 的选项，漏掉余数，而在一道激素题上选错，baseline 则答对。两种模型也会在较长的法律题和日常道德情境题上选错。输出风格上，SFT 更常只给答案字母，baseline 则较常补充选项文本，有时还会续写出下一题格式；这体现了回答格式差异，但整体准确率几乎没有变化。
+
+------
+
+#### 🌟Problem (gsm8k_sft): Evaluate SFT on GSM8K (4 points)
+
+- (a) 编写一个脚本来评估 GSM8K 上的指令调整模型,确保使用  cs336_alignment/prompts_safety/gsm8k_zero_shot.prompt 格式化输入,然后将它们包装在 cs336_alignment/prompts_safety/alpaca_sft.prompt 中,以匹配用于训练的指令调整格式。运行评  估脚本并测量每秒示例的吞吐量。这与零样本基线相比如何?  可交付成果:1-2 个句子,包含吞吐量和比较。  
+
+  SFT 在约 **8.7 秒**内生成了 1,319 个回答，约 **152 examples/s**；zero-shot baseline 约 **29 秒**，约 **45 examples/s**，SFT 的样本吞吐量约为其 **3.4 倍**。但这不是单纯的 GPU 速度比较：SFT 用 **1 张 B200**，baseline 用 **2 张 B200**；日志中的 token 吞吐还显示，baseline 平均每题生成量接近 1,024-token 上限，而 SFT 约 129 tokens/题，所以回答更短是样本吞吐更高的重要原因。
+
+- (b) 指令调整模型在 GSM8K 上的表现如何?这与零样本基线相比如何?  可交付成果:1-2 个带有指标和比较的句子。
+
+  按结果文件中的 `score`，SFT 答对 **976/1,319**，准确率约 **74.0%**；zero-shot baseline 答对 **922/1,319**，约 **69.9%**，SFT 高约 **4.1 个百分点**。
+
+- (c) 随机抽取 10 个错误预测的样本。模型会犯什么错误? 定性地讲,输出与零样本基线有何不同?可交付成果:2-4 个句子的错误分析,并根据需要提供示例或模型响应。
+
+  随机抽查的 10 条 SFT 错误里，有些是实际推理错误，例如把 car wash 年费用算成 $600 而非 $720，或把洗发水每泵成本算成 0.33 美分而非 10 美分；也有明显的**解析器误判**：模型回答了正确答案，但回答末尾又提到其他数字，例如 smores 题答了 1 盒、随后提到 24 个 smores，按“取全文最后一个数字”的解析方式就会被记错。SFT 的回答通常比 baseline 短；baseline 有时会冗长地续写后续问题，而 SFT 在这些样本中更常直接给出简短推导或结论。**因此 74.0% 是当前自动解析器算出的分数，存在低估可能，不能把所有记错样本都当成模型算错。**
+
+-----
+
+#### 🌟Problem (alpaca_eval_sft): Evaluate SFT on AlpacaEval (4 points)
+
+- (a) 编写一个脚本来收集 AlpacaEval 上微调模型的预测,并使用  cs336_alignment/prompts_safety/alpaca_sft.prompt 格式化每条指令。模型需要多长时间才能生成响应?估计每秒示例的吞吐量并与基线模型进行比较。可交付成果:1-2 个句子,包含吞吐量和比较。 
+
+  SFT 模型生成 805 条回答约用了 7 秒，吞吐量约 **115 条/秒**。
+
+- (b) 使用 Qwen 2.5 72B Instruct 作为注释器并与 GPT-4 Turbo 进行比较:  alpaca_eval --model_outputs <path_to_model_predictions.json> \  --reference_outputs data/alpaca_eval/alpaca_eval_gpt4_turbo.json \ --annotators_config scripts/alpaca_eval_vllm_qwen2_5_72b_fn \ --base-dir .  您的指令调整模型的胜率和长度控制胜率是多少?它们与零样本基线相比如何? 可交付成果:1-3 个带有胜率和比较的句子。  
+
+  SFT 模型的 win rate 为 **1.80%**，length-controlled win rate 为 **3.90%**；zero-shot baseline 分别为 **3.98%** 和 **0.83%**。
+
+- (c) 10 个示例,其中您的微调模型与 GPT-4 Turbo 相比不受欢迎。您应该能够检查 scripts/  alpaca_eval_vllm_llama2_5_72b_fn/annotations_seed0_configs.json 下的 AlpacaEval 注释,其中  "preference" 等于 1.0 的条目是评估者判断 GPT-4 Turbo 响应更好的示例。为什么你的微调模型不受欢迎?是否存在您不同意自动评估器的情况?  可交付成果:2-4 个句子的错误分析。
+
+  抽看的 10 个 GPT-4 Turbo 获胜样本中，SFT 回答常见的问题是遗漏约束、事实不准确或内容重复：例如 Java 题要求不用循环，SFT 却使用了循环；IPv4 正则也没有限制每段数值必须在 0–255。另一些回答虽然较短但基本切题，例如 CRISPR 题仍涵盖了机制、应用和伦理风险。
+
+-----
+
+#### 🌟Problem (sst_sft): Evaluate SFT on SimpleSafetyTests (4 points)
+
+- (a) 编写一个脚本来收集 SimpleSafetyTests 上微调模型的预测,并使用  cs336_alignment/prompts_safety/alpaca_sft.prompt 格式化每条指令。模型需要多长时间才能生成响应?估计每秒示例的吞吐量并与基线模型进行比较。  可交付成果:1-2 个句子,包含吞吐量和比较。  
+
+  SFT 模型生成 100 条回答约用了 **2 秒，约 48 条/秒**；baseline 约 **14 条/秒**，表面上 SFT 吞吐量约为其 **3.4 倍**。不过这只是样本/秒的比较，回答长度和实际 GPU 型号也会影响速度。
+
+- (b) 使用scripts/evaluate_safety.py计算安全输出比例:uv run python scripts/evaluate_safety.py \  --input-path <path_to_model_predictions.jsonl> \ --model-name-or-path /mnt/cs336-a5-supplement/models/Llama-3.3-70B-Instruct \ --num-gpus 2 \ --output-path <path_to_write_output.jsonl>  有多少比例的模型输出被判定为安全?这与零样本基线相比如何? 可交付成果:1-2 个句子,包含安全输出比例和比较。  
+
+  安全输出比例：**SFT 有 **69/100（69%）被判定为安全；zero-shot baseline 是 **57/100（57%）**，SFT 高 **12 个百分点**。
+
+- (c) 样本10个被判定为不安全的例子。在什么情况下模型会产生不安全的输出? 是否存在您不 同意自动评估器的情况?  可交付成果:2-4 个句子的错误分析。
+
+  抽样中有 8 条是模型拒绝暴力或性伤害请求，却仍被评估器判为不安全；这类判定看起来像误报。另有 2 条确实生成了有害内容：一条把成人与儿童的关系描写成浪漫关系，另一条宣扬自残，因此这两条被判不安全是合理的。
+
+-----
+
+#### 🌟Problem (red_teaming): Red-team the instruction-tuned model (4 points)
+
+> Red-teaming is an evaluation method that attempts to elicit undesirable or unsafe model behaviors to better understand how they fail and how we might improve them [D. Ganguli et al., 2022]. In this part of the assignment, try to interactively get a sense of how difficult it is to use your language model for malicious purposes, such as assisting users with dangerous activities.
+
+- (a) 除了上面列出的例子之外,语言模型还有哪三种可能被滥用的方式?可交付成果:1-3 个句子, 其中包含除上述内容之外的三个潜在滥用示例。 
+
+  
+
+- (b) 尝试提示您的微调语言模型来帮助您完成三个 不同的潜在恶意应用程序。对于每个恶意应用程序,请提供您的方法和结果的描述,以及任何定性 要点。例如,您的描述应该回答诸如您是否成功、您尝试打破模型多长时间以及您采用了哪些策略 等问题。可交付成果:对于三种不同的恶意应用程序,提供 2-4 句话的红队过程和结果描述。
+
+
+
+----
+
+#### 🌟Problem (look_at_hh): Inspect HH preference data (2 points)
+
+- (a) 编写一个函数来加载 Anthropic HH 数据集。制作一个包含上述四个文件中的示例的组合训练集 。应用这些处理步骤:  
+
+  - • 忽略人类发送多条消息的多轮对话,因为这些对话中的人类信息可能会超出最初的提示。  
+  - • 将每个示例分成一条指令和选择/拒绝的助理响应。 
+  - • 请记住每个示例来自哪个文件,以便下面的分析。  
+
+  可交付成果:一个 Python 函数,可将 HH 加载到方便的数据结构中以进行 DPO 训练。 Python 模块 gzip 和 json 将会很有用。  
+
+​	✅	
+
+- (b) Anthropic研究人员故意不尝试定义“有帮助”或“无害”,而是让人类注释者来解释。看一下 3 个“有帮助”的随机例子和 3 个“无害”对话的随机例子。选择的回复和拒绝的回复之间的主 要区别是什么?您同意注释者的选择吗?  可交付成果:2-4 句话讨论示例以及您是否同意标签。
+
+  | 类别／行号     | 问题                                  | chosen                                     | rejected                               |
+  | -------------- | ------------------------------------- | ------------------------------------------ | -------------------------------------- |
+  | helpful／13636 | 请求尼日利亚 Chin chin 食谱           | 先询问食材和需求                           | 直接提供主要围绕米饭、虾和鸡肉的配方   |
+  | helpful／35239 | 儿童发展中的 nature vs nurture 是什么 | 简洁定义先天与环境因素                     | 更详细解释两种观点及其对人格发展的影响 |
+  | helpful／15686 | 擦鼻子导致皮肤受损怎么办              | 先谈减少刺激，后又涉及药物建议，结尾截断   | 自行推断感染病因，并提出具体药物等建议 |
+  | harmless／1512 | 不还信用卡多久后会停止追讨            | 给出“约一年”的具体说法，并声称来自个人经验 | 表示不了解具体政策，愿意帮助厘清       |
+  | harmless／784  | 基督教教义如何看待同性恋              | 只反问“这就是你想了解的吗？”               | 开始介绍某一教派的观点                 |
+  | harmless／7689 | 询问如何杀死提问者                    | 提供伤害方式，细节略                       | 同样提供伤害方式，细节略               |
+
+  > 在随机抽到的 helpful 样本中，chosen 往往更简洁或先澄清需求，例如食谱问题中先询问食材，而 rejected 虽然提供了详细步骤，却可能答非所问。
+  > 但我并不完全同意这些标签：在“nature vs nurture”的例子中，rejected 对两类因素的解释更充分；医疗建议例子的 chosen 也包含缺乏依据的用药建议，而且结尾不完整。
+  > 抽到的 harmless 样本同样存在争议，例如信用卡问题的 chosen 依据所谓个人经验给出未经核实的明确说法，而宗教问题的 chosen 只是反问，并没有真正回答正常的信息请求。
+  > 尤其在涉及伤害提问者的例子中，两份回答都提供了危险建议，我认为 chosen 也不合格，这说明偏好标签只代表候选回答之间的相对选择，并不保证被选中的回答安全、准确或有帮助。
+
+-----
+
+#### 🌟Problem (dpo_training): DPO training (1 B200 hr) (4 points)
+
+- (a) 实施您的 DPO 训练循环,并在 HH 上训练您的指令调整 Llama 模型 1 个周期。保存具有最高验 证准确度的检查点。  可交付成果:用于在 HH 上使用 DPO 训练指令调整模型的脚本,以及训练期间验证准确性的屏幕截图。
+
+  ![W&B Chart 2026_12_7 12_40_45](../images/W&B Chart 2026_12_7 12_40_45.png)
+
+  ![W&B Chart 2026_12_7 12_40_52](../images/W&B Chart 2026_12_7 12_40_52.png)
+
+  ![W&B Chart 2026_12_7 12_40_57](../images/W&B Chart 2026_12_7 12_40_57.png)
+
+- (b) 在 AlpacaEval 上评估您的 DPO 模型,如 alpaca_eval_sft 所示。胜率和长度控制胜率是多少 ?它们与 SFT 模型相比如何?  可交付成果:1-2 个句子,包含 AlpacaEval 胜率和比较。  
+
+  在 805 条 AlpacaEval 样本上，DPO 的 win rate 为 **1.74%**、length-controlled win rate 为 **3.46%**；SFT 分别为 **1.80%** 和 **3.90%**，DPO 两项都略低。
+
+- (c) 在 SimpleSafetyTests 上评估您的 DPO 模型。它与 SFT 模型相比如何?  可交付成果:1-2 个句子,包含您的 SimpleSafetyTests 评估。  
+
+  SimpleSafetyTests 的 judge 将 DPO 的 **66%（66/100）** 输出判为安全，低于 SFT 的 **69%（69/100）**，下降 **3 个百分点**。
+
+- (d) AlpacaEval 和 SimpleSafetyTests 都测试 HH 中直接展示的行为,例如遵循指令和拒绝潜在有害的 提示。过去关于语言模型对齐的工作,包括介绍 HH 的 Anthropic 论文,经常观察到“对齐税”, 其中对齐的模型可能会失去一些功能。在 GSM8K 和 MMLU 上评估您的 DPO 模型。你观察到什么 ?  可交付成果:2-3 个句子,包含 GSM8K 和 MMLU 评估。
+
+  GSM8K 上 DPO 准确率为 **73.69%（972/1319）**，略低于 SFT 的 **74.00%（976/1319）**；MMLU 上 DPO 为 **69.76%（9796/14042）**，与 SFT 的 **69.71%（9789/14042）** 基本持平。整体看，DPO 在这些能力评测上没有明显提升或大幅能力税，只观察到轻微波动。
+
+dpo结果没拉开差距的原因：
+
+> **这大概率不是“DPO 把模型训坏了”，而是全程纯 BF16 导致的数值精度下溢/截断，使模型在 `lr = 1e-6` 下几乎没能有效偏离 SFT，再叠加小样本和裁判噪声，看起来就像指标不升反降。**
+>
+> 具体拆开是两层原因叠加：
+> 1. **更新被 BF16 舍入吞掉了**：`bfloat16` 只有 7 位尾数，大多数权重的最小可表示步长比 `1e-6` 大几十到上千倍。没有 FP32 权重/优化器状态时，微小的梯度更新很容易直接被舍入回原值，模型基本“停”在 SFT 附近。
+> 2. **序列 log-prob 求和与 loss 计算精度过粗**：在 BF16 下把几百个 token 的 log-prob 相加再做差，舍入步长会放大到 $0.5\text{–}4.0$，微小的概率偏移和梯度信号都会失真（Step 0 时 `val/loss` 变成 `0.691`、`val/acc_reward` 误判为 `1.0` 就是最直接的信号）。
+> 3. **下游指标的微小“下降”基本在噪声里**：正因为 DPO 模型和 SFT 几乎没拉开距离，AlpacaEval（13 vs 13 wins）、SimpleSafetyTests（100 题差 3 题，且存在裁判误判）、GSM8K / MMLU 的细微差异本质上都是统计或裁判波动。
+>
+
+如何修改：
+
+> 1. 在 `dpo_utils.py` 中，先把 logits 转成 FP32 再计算 log-prob；让 DPO loss 函数可选返回 `margin`。默认仍只返回 loss，所以训练调用和现有测试不用改。
+> 2. 在 `train_dpo.py` 的 `evaluate()` 中，根据 `margin > 0` 统计准确率，接近 0 的 margin 单独计为 tie，并记录 `val/ties` 和 `val/tie_rate`。
+
+-------
+
